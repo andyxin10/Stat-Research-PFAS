@@ -1,0 +1,484 @@
+---
+title: "Baseball Survival Analysis"
+output: html_document
+---
+
+```{r Install Packages}
+# Install packages if not installed
+install.packages(c("readr", "dplyr", "tidyr", "ggplot2", "survival", "survminer", "cmprsk"))
+
+# Load Corresponding Libraries
+library(readr)
+library(dplyr)
+library(tidyr)
+library(ggplot2)
+library(survival)
+library(survminer)
+library(cmprsk)
+```
+
+```{r Load Data}
+# For survival analysis, find survival time and censor individuals who are still alive.
+# Load the dataset preprocessed during the logistic-regression analysis.
+
+surv <- read_csv("surv.csv", show_col_types = FALSE)
+head(surv, 10)
+```
+
+```{r Data Summary}
+# View data summaries.
+table(surv$death_cancer, useNA = "ifany")
+summary(surv$survival_time)
+
+# Max survival time is 57 years. Given the first turf game was in 1969,
+# 1969 + 57 = 2026, which makes sense.
+```
+
+```{r Check Missing Values}
+# Check which columns have missing values.
+missing_columns <- colSums(is.na(surv))
+missing_columns[missing_columns > 0]
+```
+
+```{r Drop Missing Values (for now)}
+# Survival analysis cannot have missing duration, observed-event, or grouping values.
+# Temporarily, drop rows with missing survival time, average turf temperature, or first turf.
+surv <- surv %>% drop_na(survival_time, average_turf_temp, first_turf)
+
+# Check missing values again
+missing_columns <- colSums(is.na(surv))
+missing_columns[missing_columns > 0]
+```
+
+```{r Kaplan-Meier}
+# Kaplan-Meier estimate
+# The Kaplan-Meier estimator estimates the probability of survival past a given time point, conditional on surviving to that point. This is the baseline model.
+
+km_fit <- survfit(Surv(survival_time, death_cancer) ~ 1, data = surv)
+
+# Plot KM Curve
+ggsurvplot(
+  km_fit, data = surv, conf.int = FALSE,
+  title = "Kaplan-Meier Curve for Baseball Players' Survival",
+  xlab = "Time (Years Since First Turf Game)",
+  ylab = "Estimated Cancer Survival Probability"
+)
+```
+
+```{r Kaplan-Meier Survival Probabilities}
+# Show survival probabilities.
+summary(km_fit)
+```
+
+```{r Kaplan-Meier with Confidence Intervals & At-Risk Table}
+# Confidence intervals are wider at the end of the curve because fewer individuals
+# remain at risk, creating greater uncertainty.
+ggsurvplot(km_fit, data = surv, conf.int = TRUE, risk.table = TRUE)
+```
+
+```{r Kaplan-Meier: Turf Games}
+# Compare low- and high-turf-game players using the median cutoff.
+turf_games_cutoff <- median(surv$turf_games, na.rm = TRUE)
+surv <- surv %>% mutate(
+  turf_games_group = if_else(turf_games <= turf_games_cutoff, "Low Turf Games", "High Turf Games")
+)
+
+# Observe the median turf games
+paste("Median Turf Games:", turf_games_cutoff)
+
+# View data
+head(surv$turf_games_group, 10)
+
+# View sample size and cancer deaths for turf games group
+surv %>% group_by(turf_games_group) %>% summarise(
+  players = n(), cancer_deaths = sum(death_cancer), .groups = "drop"
+)
+```
+
+```{r Turf Games Plots}
+# Kaplan-Meier: Turf Games
+turf_games_fit <- survfit(Surv(survival_time, death_cancer) ~ turf_games_group, data = surv)
+ggsurvplot(turf_games_fit, data = surv, risk.table = TRUE,
+           risk.table.height = 0.35,
+           xlab = "Years Since First Turf Game",
+           ylab = "Estimated Cancer Survival Probability",
+           ylim = c(0.85, 1))
+
+# Odd that high-turf-game players have higher survival probabilities.
+# Reason 1: More turf games may mean a longer career and a longer survival time.
+# Reason 2: Deaths are simulated, so this may occur by chance.
+
+# Log-Rank Hypothesis Test
+turf_games_test <- survdiff(Surv(survival_time, death_cancer) ~ turf_games_group, data = surv)
+turf_games_p <- pchisq(turf_games_test$chisq, df = 1, lower.tail = FALSE)
+turf_games_test
+turf_games_p
+
+# p-value = 0.14 (> 0.05), so we fail to reject the null hypothesis of no survival difference between players with many versus few turf games.
+```
+
+```{r Kaplan-Meier: Turf Temperature}
+# Create turf temperature cutoff
+turf_temp_cutoff <- median(surv$average_turf_temp, na.rm = TRUE)
+
+surv <- surv %>% mutate(
+  average_turf_temp_group = if_else(average_turf_temp <= turf_temp_cutoff, "Low Turf Temp", "High Turf Temp")
+)
+
+# View median turf temperature
+paste("Median Turf Temp:", turf_temp_cutoff)
+
+# View data
+head(surv$average_turf_temp_group, 10)
+
+# View sample size and cancer deaths
+surv %>% group_by(average_turf_temp_group) %>% summarise(
+  players = n(), cancer_deaths = sum(death_cancer), .groups = "drop"
+)
+```
+
+```{r Turf Temp KM Plot}
+
+# Fit and plot curve
+turf_temp_fit <- survfit(Surv(survival_time, death_cancer) ~ average_turf_temp_group, data = surv)
+ggsurvplot(turf_temp_fit, data = surv, risk.table = TRUE,
+           risk.table.height = 0.35,
+           xlab = "Years Since First Turf Game",
+           ylab = "Estimated Cancer Survival Probability",
+           ylim = c(0.85, 1))
+
+# Log-Rank Hypothesis Test
+turf_temp_test <- survdiff(Surv(survival_time, death_cancer) ~ average_turf_temp_group, data = surv)
+turf_temp_p <- pchisq(turf_temp_test$chisq, df = 1, lower.tail = FALSE)
+turf_temp_test
+turf_temp_p
+
+# p-value = 0.97, much greater than 0.05. We fail to reject the null hypothesis of no survival difference between the turf-temperature groups.
+```
+
+# The following Kaplan-Meier models are exploratory/descriptive. They use subgroups by position, BMI, and ethnicity; turf exposure and turf temperature are not included in these models.
+
+```{r Kaplan-Meier: Position}
+# Use the binary position variable (position), rather than individual positions (prim_pos).
+
+# View sample size and cancer deaths for each position group
+surv %>% group_by(position) %>% summarize(
+  players = n(), cancer_deaths = sum(death_cancer), .groups = "drop"
+)
+
+# Fit and plot curve
+position_fit <- survfit(Surv(survival_time, death_cancer) ~ position, data = surv)
+ggsurvplot(position_fit, data = surv, risk.table = TRUE,
+           risk.table.height = 0.35,
+           xlab = "Years Since First Turf Game",
+           ylab = "Estimated Cancer Survival Probability",
+           ylim = c(0.85, 1))
+
+# Fielders appear to have a higher survival probability than pitchers
+
+# Log-Rank Hypothesis Test
+position_test <- survdiff(Surv(survival_time, death_cancer) ~ position, data = surv)
+position_p <- pchisq(position_test$chisq, df = 1, lower.tail = FALSE)
+position_test
+position_p
+
+# p-value = 0.23 (> 0.05), so we fail to reject the null hypothesis of no difference between position groups.
+```
+
+```{r Kaplan-Meier: BMI}
+# Official BMI categories: underweight (<18.5), normal (18.5-24.9), overweight (25-29.9), and obese (30+).
+surv <- surv %>% mutate(bmi_group = cut(
+  bmi, 
+  breaks = c(-Inf, 18.5, 25, 30, Inf),
+  right = FALSE,
+  labels = c("Underweight", "Normal", "Overweight", "Obese")
+))
+
+# View sample size and cancer-deaths in each BMI group
+surv %>% group_by(bmi_group) %>% summarize(
+  players = n(), cancer_deaths = sum(death_cancer), .groups = "drop"
+)
+
+# Fit and plot curve
+bmi_fit <- survfit(Surv(survival_time, death_cancer) ~ bmi_group, data = surv)
+ggsurvplot(bmi_fit, data = surv, risk.table = TRUE,
+           risk.table.height = 0.35,
+           xlab = "Years Since First Turf Game",
+           ylab = "Estimated Cancer Survival Probability",
+           ylim = c(0.85, 1))
+
+# The normal-BMI group has the highest survival probability, followed by overweight
+
+# Log-Rank Hypothesis Test
+bmi_test <- survdiff(Surv(survival_time, death_cancer) ~ bmi_group, data = surv)
+bmi_p <- pchisq(bmi_test$chisq, df = length(bmi_test$n) - 1, lower.tail = FALSE)
+bmi_test
+bmi_p
+
+# p-value = 0.25 (> 0.05), so we fail to reject the null hypothesis of no difference between BMI groups.
+```
+
+```{r Kaplan-Meier: Ethnicity}
+
+# Filter out ethnicity groups that do not have any cancer-deaths, if necessary
+table(surv$ethno, useNA = "ifany")
+
+# View sample size & cancer deaths in each ethnicity group
+surv %>% group_by(ethno) %>% summarize(
+  players = n(), cancer_deaths = sum(death_cancer), .groups = "drop"
+)
+
+# Fit KM plot
+ethno_fit <- survfit(Surv(survival_time, death_cancer) ~ ethno, data = surv)
+ggsurvplot(ethno_fit, data = surv, risk.table = TRUE,
+           risk.table.height = 0.35,
+           xlab = "Years Since First Turf Game",
+           ylab = "Estimated Cancer Survival Probability",
+           ylim = c(0.85, 1))
+
+# Whites seem to have the highest survival probabilities, followed by Latinos and African-Americans.
+
+# Log-Rank Hypothesis Test
+ethno_test <- survdiff(Surv(survival_time, death_cancer) ~ ethno, data = surv)
+ethno_p <- pchisq(ethno_test$chisq, df = length(ethno_test$n) - 1, lower.tail = FALSE)
+ethno_test
+ethno_p
+
+# p-value = 0.24 (> 0.05), so we fail to reject the null hypothesis of no difference in survival times among ethnicity groups.
+```
+
+```{r Competing Risks}
+# Kaplan-Meier does not distinguish people who died of non-cancer causes from people who are still alive: both are treated as non-cancer deaths. 
+# Competing-risks analysis addresses this because a person who dies from a non-cancer cause cannot subsequently die of cancer.
+
+# 0 = alive (right-censored); 1 = cancer death; 2 = non-cancer death.
+surv_cr <- surv %>%
+  drop_na(survival_time, dead, death_cancer) %>%
+  mutate(death_status = case_when(
+    death_cancer == 1 ~ 1,
+    dead == 1 & death_cancer == 0 ~ 2,
+    TRUE ~ 0
+  ))
+
+# Cumulative-Incidence Function
+overall_cif <- cuminc(ftime = surv_cr$survival_time, fstatus = surv_cr$death_status)
+plot(overall_cif, 
+     curvlab = c("Cancer Death", "Non-Cancer Death"), 
+     color = hcl.colors(length(overall_cif), "Dark 3"),
+     lty = 1,
+     main = "Cumulative Incidence of Cancer Death",
+     xlab = "Years Since First Turf Game",
+     ylab = "Probability of Death From Cancer")
+```
+
+```{r Turf Games CIF}
+# Turf Game CIF
+turf_games_cif <- cuminc(surv_cr$survival_time, surv_cr$death_status,
+                         group = surv_cr$turf_games_group)
+
+# Create Legend Labels
+turf_game_labels <- names(turf_games_cif)
+turf_game_labels <- sub(" 1$", ": Cancer Death", turf_game_labels)
+turf_game_labels <- sub(" 2$", ": Non-Cancer Death", turf_game_labels)
+
+# Plot
+plot(turf_games_cif, 
+     curvlab = turf_game_labels,
+     color = hcl.colors(length(turf_games_cif), "Dark 3"),
+     lty = 1,
+     main = "Cumulative Incidence of Cancer Death by Turf Games",
+     xlab = "Years Since First Turf Game", 
+     ylab = "Probability of Death From Cancer")
+
+# Gray's Hypothesis Test
+turf_games_cif$Tests
+
+# p-value = 0.22 (> 0.05), so we fail to reject the null hypothesis
+```
+
+```{r Turf Temp CIF}
+# Turf Temp CIF
+turf_temp_cif <- cuminc(surv_cr$survival_time, surv_cr$death_status,
+                        group = surv_cr$average_turf_temp_group)
+
+# Create Legend Labels
+turf_temp_labels <- names(turf_temp_cif)
+turf_temp_labels <- sub(" 1$", ": Cancer Death", turf_temp_labels)
+turf_temp_labels <- sub(" 2$", ": Non-Cancer Death", turf_temp_labels)
+
+# Plot
+plot(turf_temp_cif, 
+     curvlab = turf_temp_labels,
+     color = hcl.colors(length(turf_temp_cif), "Dark 3"),
+     lty = 1,
+     main = "Cumulative Incidence of Cancer Death by Turf Temp",
+     xlab = "Years Since First Turf Game", 
+     ylab = "Probability of Death From Cancer")
+
+# Gray's Hypothesis Test
+turf_temp_cif$Tests  # Gray's test
+
+# p-value = 0.86 (> 0.05), so we fail to reject the null hypothesis
+```
+
+# The following CIFs are exploratory/descriptive, as with their corresponding Kaplan-Meier models.
+
+```{r Position CIF}
+# Position CIF
+position_cif <- cuminc(surv_cr$survival_time, surv_cr$death_status, group = surv_cr$position)
+
+# Create Legend Labels
+position_labels <- names(position_cif)
+position_labels <- sub(" 1$", ": Cancer Death", position_labels)
+position_labels <- sub(" 2$", ": Non-Cancer Death", position_labels)
+
+# Plot
+plot(position_cif, 
+     curvlab = position_labels,
+     color = hcl.colors(length(position_cif), "Dark 3"),
+     lty = 1,
+     main = "Cumulative Incidence of Cancer Death by Position",
+     xlab = "Years Since First Turf Game", 
+     ylab = "Probability of Death From Cancer")
+
+# Gray's Hypothesis Test
+position_cif$Tests
+
+# p-value = 0.29 (> 0.05), fail to reject the null hypothesis 
+```
+
+```{r BMI CIF}
+# BMI CIF
+bmi_cif <- cuminc(surv_cr$survival_time, surv_cr$death_status, group = surv_cr$bmi_group)
+
+# Create Legend Labels
+bmi_labels <- names(bmi_cif)
+bmi_labels <- sub(" 1$", ": Cancer Death", bmi_labels)
+bmi_labels <- sub(" 2$", ": Non-Cancer Death", bmi_labels)
+
+# Plot
+plot(bmi_cif, 
+     curvlab = bmi_labels,
+     color = hcl.colors(length(bmi_cif), "Dark 3"),
+     lty = 1,
+     main = "Cumulative Incidence of Cancer Death by BMI",
+     xlab = "Years Since First Turf Game", 
+     ylab = "Probability of Death From Cancer")
+
+# Gray's Hypothesis Test
+bmi_cif$Tests
+
+# p-value = 0.27 (> 0.05), fail to reject null hypothesis
+```
+
+```{r Ethnicity CIF}
+# Ethnicity CIF
+ethnicity_cif <- cuminc(surv_cr$survival_time, surv_cr$death_status, group = surv_cr$ethno)
+
+# Create Legend LABELS
+ethnicity_labels <- names(ethnicity_cif)
+ethnicity_labels <- sub(" 1$", ": Cancer Death", ethnicity_labels)
+ethnicity_labels <- sub(" 2$", ": Non-Cancer Death", ethnicity_labels)
+
+# Plot
+plot(ethnicity_cif, 
+     curvlab = ethnicity_labels,
+     color = hcl.colors(length(ethnicity_cif), "Dark 3"),
+     lty = 1,
+     main = "Cumulative Incidence of Cancer Death by Ethnicity",
+     xlab = "Years Since First Turf Game", 
+     ylab = "Probability of Death From Cancer")
+
+# Gray's Hypothesis Test
+ethnicity_cif$Tests
+
+# p-value = 0.36 (> 0.05), fail to reject null hypothesis
+```
+
+# Cox Proportional Hazards Models
+# Unlike Kaplan-Meier and Aalen-Johansen, Cox proportional hazards estimates a hazard ratio: the change in instantaneous risk for a one-unit covariate increase. 
+# HR < 1 indicates a lower instantaneous risk; HR > 1 indicates a higher instantaneous risk.
+
+```{r Cox PH Model}
+
+# Encode categorical variables, specify reference/baseline groups
+surv_cr <- surv_cr %>% mutate(
+  position = relevel(factor(position), ref = "F"),
+  ethno = relevel(factor(ethno), ref = "White")
+)
+
+# Fit cox model
+coxph_model <- coxph(
+  Surv(survival_time, death_cancer) ~ bmi + debut_year + position + ethno +
+    timeframe_total_games + turf_games + average_turf_temp + average_grass_temp,
+  data = surv_cr
+)
+
+# View results
+summary(coxph_model)
+
+# We interpret the exponentiated coefficients for analysis, which represents the hazard ratio.
+# At any given year in time, someone (still alive) with a one-unit increase in (covariate) is _% more/less likely to die of cancer (instantaneously)
+# ** This does not represent more/less likely to *eventually* die of cancer. Its the instantaneous risk (literally dropping dead of cancer)
+```
+
+```{r Cox PH Assumptions}
+# Check assumptions for proportional hazards
+# cox_ph_check <- cox.zph(coxph_model)
+# cox_ph_check
+# plot(cox_ph_check)
+
+# Right now it doesn't run because of the Asian 0 deaths
+```
+
+```{r Cox PH (+ Interaction Term)}
+
+# Include Turf Games x Turf Temperature
+coxph_interaction <- coxph(
+  Surv(survival_time, death_cancer) ~ bmi + debut_year + position + ethno +
+    timeframe_total_games + turf_games * average_turf_temp + average_grass_temp,
+  data = surv_cr
+)
+summary(coxph_interaction)
+```
+
+# Fine-Gray subdistribution hazard model
+
+```{r Fine-Gray Subdistribution Hazard Model}
+# The standard Cox model has the same competing-risk limitation as Kaplan-Meier: people who died of non-cancer causes are treated as if still at risk for cancer death. 
+# The Fine-Gray model estimates subdistribution hazard ratios while accounting for competing events.
+
+# Fielders and White players are the reference/baseline groups
+
+# Set up covariates
+fg_covariates <- model.matrix(
+  ~ bmi + debut_year + timeframe_total_games + turf_games + turf_games * average_turf_temp +
+    average_grass_temp + position + ethno,
+  data = surv_cr
+)[, -1, drop = FALSE]
+
+# Fit cmodel
+fine_gray <- crr(
+  ftime = surv_cr$survival_time,
+  fstatus = surv_cr$death_status,
+  cov1 = fg_covariates,
+  failcode = 1,
+  cencode = 0
+)
+
+# View results
+fine_gray_summary <- summary(fine_gray)
+fine_gray_results <- data.frame(
+  coefficient = fine_gray$coef,
+  subdistribution_HR = exp(fine_gray$coef),
+  SE = sqrt(diag(fine_gray$var)),
+  z = fine_gray$coef / sqrt(diag(fine_gray$var)),
+  p_value = 2 * pnorm(-abs(fine_gray$coef / sqrt(diag(fine_gray$var))))
+)
+
+fine_gray_results
+
+# A subdistribution hazard ratio above 1 indicates a higher incidence of cancer death
+# A subdistribution hazard ratio below 1 indicates a lower incidence of cancer death 
+# Debut year and Black ethnicity versus White ethnicity were statistically significant; the other modeled covariates were not.
+```
